@@ -1,4 +1,5 @@
 from .model import CmbBone
+from .mm3d.blender import bone_metadata_from_blender
 from math import pi
 
 
@@ -76,6 +77,7 @@ def bones_from_armature(armature):
         local_matrix = _local_matrix(bone)
         translation, rotation, scale = local_matrix.decompose()
         parent_index = -1 if bone.parent is None else bone_indices[bone.parent.name]
+        cmb_hash, cmb_flags = bone_metadata_from_blender(bone)
 
         bones.append(
             CmbBone(
@@ -86,6 +88,8 @@ def bones_from_armature(armature):
                 scale=_vector_to_tuple(scale),
                 local_matrix=_matrix_to_tuple(local_matrix),
                 inverse_bind_matrix=_matrix_to_tuple(bone.matrix_local.inverted()),
+                cmb_hash=cmb_hash,
+                cmb_flags=cmb_flags,
             )
         )
 

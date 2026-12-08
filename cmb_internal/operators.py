@@ -5,6 +5,8 @@ import bpy
 
 from .blender_context import active_material_from_context
 from .cmab_writer import CmabWriteError, write_cmab_file
+from .cmb_layout import LAYOUTS_BY_GAME
+from .oot3d import OOT3D_LAYOUT
 from .exporter import CMBExportError, ExportOptions, export_cmb
 from .material_presets import apply_preset_to_settings
 from .mesh import CmbMeshExportError, build_cmb_model_from_scene
@@ -44,9 +46,14 @@ def _filepath_with_armature_name(filepath, armature):
     return str(directory / f"{_safe_filename_stem(armature.name)}.cmb")
 
 
-def _export_options_for_settings(export_settings, filepath="cmb_model.cmb"):
+def _layout_for_export(export_settings):
+    return LAYOUTS_BY_GAME[export_settings.game_mode]
+
+
+def _export_options_for_settings(export_settings, filepath="cmb_model.cmb", layout=OOT3D_LAYOUT):
     return ExportOptions(
         filepath=filepath,
+        layout=layout,
         global_scale=1.0,
         simplified_export=(
             export_settings.simplified_export_mode
@@ -396,7 +403,9 @@ class CMB_OT_export(bpy.types.Operator):
         elif not filepath.lower().endswith(".cmb"):
             filepath += ".cmb"
 
-        options = _export_options_for_settings(settings, filepath)
+        options = _export_options_for_settings(
+            settings, filepath, _layout_for_export(settings)
+        )
 
         try:
             model = _validate_cmab_count(context, settings)

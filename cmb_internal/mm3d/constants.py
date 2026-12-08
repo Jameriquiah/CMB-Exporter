@@ -1,0 +1,2 @@
+CMB_VERSION = 0xA
+QTRS_MAGIC = b"qtrs"

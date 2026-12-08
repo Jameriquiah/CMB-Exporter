@@ -210,6 +210,7 @@ class CMB_PT_sidebar(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         settings = context.scene.cmb_export_settings
+        layout.prop(settings, "game_mode")
         layout.label(text="Viewport is not 100% accurate to ingame!", icon="INFO")
         box = layout.box()
         box.label(text="Export")

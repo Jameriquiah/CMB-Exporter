@@ -10,6 +10,9 @@ class CmbBone:
     scale: tuple[float, float, float]
     local_matrix: tuple[tuple[float, float, float, float], ...]
     inverse_bind_matrix: tuple[tuple[float, float, float, float], ...]
+    # MM3D only. None means "derive a default when writing".
+    cmb_hash: int | None = None
+    cmb_flags: int | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class CmbPrimitive:
     visibility_id: int = 0
     mesh_name: str = ""
     force_weighted: bool = False
+    mesh_hash: int | None = None  # MM3D only
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,7 @@ class CmbMaterial:
     blend_color_equation: str = ""
     blend_color: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     tex_env_stages: tuple[tuple[int, ...], ...] = ()
+    mm3d_tail: bytes | None = None  # MM3D stencil state + CRC-like value (16 bytes)
 
 
 @dataclass(frozen=True)

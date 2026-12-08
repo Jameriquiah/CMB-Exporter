@@ -9,7 +9,6 @@ from mathutils import Euler, Matrix, Vector
 
 from .cmb_constants import (
     CMB_MAGIC,
-    CMB_VERSION_OOT3D,
     MATS_MAGIC,
     MSHS_MAGIC,
     PicaDataType,
@@ -27,18 +26,20 @@ from .cmb_constants import (
     TextureMinFilter,
     TextureWrapMode,
 )
+from .cmb_layout import UnsupportedCmbVersion, layout_for_version
 from .material_presets import apply_stages_to_settings
+from .mm3d.importer import (
+    bone_metadata as read_mm3d_bone_metadata,
+    mesh_hash as read_mm3d_mesh_hash,
+    store_bone_metadata as store_mm3d_bone_metadata,
+    store_mesh_metadata as store_mm3d_mesh_metadata,
+)
+from .mm3d.materials import store_imported_tail as store_mm3d_material_tail
 from .texture_slots import texture_slot_attr
 from .viewport import sync_cmb_material_preview
 
 
-MATERIAL_RECORD_SIZE = 0x15C
-SEPD_FLAGS_HAS_COLORS = 0x04
-SEPD_FLAGS_HAS_UV0 = 0x08
-SEPD_FLAGS_HAS_UV1 = 0x10
-SEPD_FLAGS_HAS_UV2 = 0x20
-SEPD_FLAGS_HAS_INDICES = 0x40
-SEPD_FLAGS_HAS_WEIGHTS = 0x80
+BASE_MATERIAL_SIZE = 0x15C  # fields common to OoT3D and MM3D materials
 IMPORT_ROTATION_EULER = (radians(90.0), 0.0, 0.0)
 IMPORT_MESH_DATA_CORRECTION = Matrix.Rotation(radians(-90.0), 4, "X")
 ETC_MODIFIER_TABLES = (
@@ -64,6 +65,8 @@ class ParsedBone:
     scale: tuple[float, float, float]
     rotation: tuple[float, float, float]
     translation: tuple[float, float, float]
+    flags: int = 0
+    hash_value: int | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,7 @@ class MeshEntry:
     shape_index: int
     material_index: int
     visibility_id: int
+    hash_value: int | None = None
 
 
 class Reader:
@@ -462,19 +466,16 @@ def _read_header(reader):
     if reader.magic(0) != CMB_MAGIC:
         raise CmbImportError("File is not a CMB")
     version = reader.u32(8)
-    if version != CMB_VERSION_OOT3D:
-        raise CmbImportError(f"Unsupported CMB version: {version:#x}")
+    try:
+        layout = layout_for_version(version)
+    except UnsupportedCmbVersion as exc:
+        raise CmbImportError(str(exc)) from exc
     name = reader.fixed_ascii(0x10, 16) or "cmb_model"
-    return name, {
-        "skl": reader.u32(0x24),
-        "mats": reader.u32(0x28),
-        "tex": reader.u32(0x2C),
-        "sklm": reader.u32(0x30),
-        "luts": reader.u32(0x34),
-        "vatr": reader.u32(0x38),
-        "indices": reader.u32(0x3C),
-        "textures": reader.u32(0x40),
+    pointers = {
+        pointer_name: reader.u32(offset)
+        for pointer_name, offset in layout.pointer_offsets
     }
+    return name, pointers, layout
 
 
 def _check_magic(reader, offset, magic):
@@ -482,22 +483,26 @@ def _check_magic(reader, offset, magic):
         raise CmbImportError(f"Missing CMB section {magic!r}")
 
 
-def _read_bones(reader, skl_offset):
+def _read_bones(reader, skl_offset, layout):
     _check_magic(reader, skl_offset, SKL_MAGIC)
     count = reader.u32(skl_offset + 8)
     offset = skl_offset + 16
     bones = []
-    for _ in range(count):
+    for bone_index in range(count):
+        has_hash = layout.bone_size >= 44
+        flags, hash_value = (read_mm3d_bone_metadata(reader, offset) if has_hash else (0, None))
         bones.append(
             ParsedBone(
-                index=reader.s16(offset),
+                index=bone_index,
                 parent_index=reader.s16(offset + 2),
                 scale=reader.vec3(offset + 4),
                 rotation=reader.vec3(offset + 16),
                 translation=reader.vec3(offset + 28),
+                flags=flags,
+                hash_value=hash_value,
             )
         )
-        offset += 40
+        offset += layout.bone_size
     return tuple(bones)
 
 
@@ -550,8 +555,8 @@ def _read_texture_coord(reader, offset):
     }
 
 
-def _read_env_stages(reader, mats_offset, material_count, env_end_offset):
-    env_offset = mats_offset + 12 + material_count * MATERIAL_RECORD_SIZE
+def _read_env_stages(reader, mats_offset, material_count, env_end_offset, layout):
+    env_offset = mats_offset + 12 + material_count * layout.material_size
     env_count = (env_end_offset - env_offset) // 40
     stages = []
     for index in range(max(0, env_count)):
@@ -560,13 +565,13 @@ def _read_env_stages(reader, mats_offset, material_count, env_end_offset):
     return tuple(stages)
 
 
-def _read_materials(reader, mats_offset, tex_offset, textures, texture_data_offset):
+def _read_materials(reader, mats_offset, tex_offset, textures, texture_data_offset, layout):
     _check_magic(reader, mats_offset, MATS_MAGIC)
     count = reader.u32(mats_offset + 8)
-    env_stages = _read_env_stages(reader, mats_offset, count, tex_offset)
+    env_stages = _read_env_stages(reader, mats_offset, count, tex_offset, layout)
     materials = []
     for material_index in range(count):
-        start = mats_offset + 12 + material_index * MATERIAL_RECORD_SIZE
+        start = mats_offset + 12 + material_index * layout.material_size
         offset = start
         data = {
             "fragment_lighting": bool(reader.u8(offset)),
@@ -625,6 +630,10 @@ def _read_materials(reader, mats_offset, tex_offset, textures, texture_data_offs
 
         material = bpy.data.materials.new(f"{material_index:02d}_CMBMaterial")
         material.use_nodes = False
+        if layout.material_size > BASE_MATERIAL_SIZE:
+            store_mm3d_material_tail(material, reader.bytes(
+                start + BASE_MATERIAL_SIZE, layout.material_size - BASE_MATERIAL_SIZE
+            ))
         settings = material.cmb_settings
         settings.material_type = "CMB"
         settings.enabled = True
@@ -682,14 +691,14 @@ def _read_vertex_list(reader, offset):
     )
 
 
-def _read_vatr_streams(reader, vatr_offset):
+def _read_vatr_streams(reader, vatr_offset, layout):
     _check_magic(reader, vatr_offset, VATR_MAGIC)
     return tuple(
         VatrStream(
             size=reader.u32(vatr_offset + 12 + index * 8),
             offset=reader.u32(vatr_offset + 16 + index * 8),
         )
-        for index in range(8)
+        for index in range(layout.vertex_list_count)
     )
 
 
@@ -710,13 +719,25 @@ def _read_prms(reader, offset, index_buffer_offset):
     prm_offset = offset + prm_rel
     if reader.magic(prm_offset) != b"prm ":
         raise CmbImportError("Missing PRM section")
+    index_type = reader.u16(prm_offset + 16)
     index_count = reader.u16(prm_offset + 20)
     index_start = reader.u16(prm_offset + 22)
-    indices = tuple(reader.u16(index_buffer_offset + (index_start + index) * 2) for index in range(index_count))
+    # The start offset is always counted in 16-bit units, but the indices
+    # themselves may be U8 (common in MM3D for small shapes) or U16.
+    if index_type == PicaDataType.U8:
+        base = index_buffer_offset + index_start * 2
+        indices = tuple(reader.u8(base + index) for index in range(index_count))
+    elif index_type == PicaDataType.U16:
+        indices = tuple(
+            reader.u16(index_buffer_offset + (index_start + index) * 2)
+            for index in range(index_count)
+        )
+    else:
+        raise CmbImportError(f"Unsupported primitive index type: {index_type:#x}")
     return Prms(tuple(palette), skinning_mode, indices)
 
 
-def _read_shapes(reader, shp_offset, index_buffer_offset):
+def _read_shapes(reader, shp_offset, index_buffer_offset, layout):
     _check_magic(reader, shp_offset, SHP_MAGIC)
     count = reader.u32(shp_offset + 8)
     offsets = tuple(reader.u16(shp_offset + 16 + index * 2) for index in range(count))
@@ -727,16 +748,19 @@ def _read_shapes(reader, shp_offset, index_buffer_offset):
             raise CmbImportError("Missing SEPD section")
         prms_count = reader.u16(sepd_offset + 8)
         flags = reader.u16(sepd_offset + 10)
-        vertex_lists = tuple(_read_vertex_list(reader, sepd_offset + 36 + index * 28) for index in range(8))
-        bone_dimension = reader.u16(sepd_offset + 260)
-        prms_offsets_start = sepd_offset + 264
+        vertex_lists = tuple(
+            _read_vertex_list(reader, sepd_offset + 36 + index * 28)
+            for index in range(layout.vertex_list_count)
+        )
+        bone_dimension = reader.u16(sepd_offset + layout.sepd_bone_dimension_offset)
+        prms_offsets_start = sepd_offset + layout.sepd_prms_offsets_start
         prms_offsets = tuple(reader.u16(prms_offsets_start + index * 2) for index in range(prms_count))
         prms = tuple(_read_prms(reader, sepd_offset + rel, index_buffer_offset) for rel in prms_offsets)
         shapes.append(Shape(flags, vertex_lists, bone_dimension, prms))
     return tuple(shapes)
 
 
-def _read_mesh_entries(reader, sklm_offset):
+def _read_mesh_entries(reader, sklm_offset, layout):
     _check_magic(reader, sklm_offset, SKLM_MAGIC)
     mshs_offset = sklm_offset + reader.u32(sklm_offset + 8)
     shp_offset = sklm_offset + reader.u32(sklm_offset + 12)
@@ -744,9 +768,17 @@ def _read_mesh_entries(reader, sklm_offset):
     count = reader.u32(mshs_offset + 8)
     entries = []
     offset = mshs_offset + 16
+    has_hash = layout.mesh_entry_size >= 12
     for _ in range(count):
-        entries.append(MeshEntry(reader.u16(offset), reader.u8(offset + 2), reader.u8(offset + 3)))
-        offset += 4
+        entries.append(
+            MeshEntry(
+                reader.u16(offset),
+                reader.u8(offset + 2),
+                reader.u8(offset + 3),
+                read_mm3d_mesh_hash(reader, offset) if has_hash else None,
+            )
+        )
+        offset += layout.mesh_entry_size
     return tuple(entries), shp_offset
 
 
@@ -754,7 +786,7 @@ def _local_matrix(bone):
     return Matrix.LocRotScale(Vector(bone.translation), Euler(bone.rotation, "XYZ"), Vector(bone.scale))
 
 
-def _create_armature(name, bones):
+def _create_armature(name, bones, layout):
     armature_data = bpy.data.armatures.new(f"{name}_Armature")
     armature_obj = bpy.data.objects.new(name, armature_data)
     bpy.context.collection.objects.link(armature_obj)
@@ -799,6 +831,12 @@ def _create_armature(name, bones):
         edit_bones.append(edit_bone)
 
     bpy.ops.object.mode_set(mode="OBJECT")
+    for bone in bones:
+        data_bone = armature_data.bones[f"Bone_{bone.index:03d}"]
+        if bone.hash_value is not None:
+            store_mm3d_bone_metadata(data_bone, bone.flags, bone.hash_value)
+    armature_obj["cmb_version"] = layout.version
+    armature_obj["cmb_game"] = layout.game
     armature_obj.rotation_euler = IMPORT_ROTATION_EULER
     armature_obj.scale = (0.01, 0.01, 0.01)
     return armature_obj, tuple(bone.name for bone in armature_data.bones), tuple(matrices)
@@ -812,9 +850,22 @@ def _shape_vertex_count(shape):
     return highest + 1
 
 
-def _read_position(reader, offset, index):
-    base = offset + index * 12
-    return reader.vec3(base)
+def _read_position(reader, offset, index, vertex_list):
+    data_type = vertex_list.data_type
+    scale = vertex_list.scale
+    if data_type == PicaDataType.F32:
+        base = offset + index * 12
+        return reader.vec3(base)
+    if data_type == PicaDataType.S16:
+        base = offset + index * 6
+        return reader.s16(base) * scale, reader.s16(base + 2) * scale, reader.s16(base + 4) * scale
+    if data_type == PicaDataType.S8:
+        base = offset + index * 3
+        return reader.s8(base) * scale, reader.s8(base + 1) * scale, reader.s8(base + 2) * scale
+    if data_type == PicaDataType.U8:
+        base = offset + index * 3
+        return reader.u8(base) * scale, reader.u8(base + 1) * scale, reader.u8(base + 2) * scale
+    raise CmbImportError(f"Unsupported position data type: {data_type:#x}")
 
 
 def _read_normal(reader, offset, index, vertex_list):
@@ -883,11 +934,17 @@ def _mode1_bone_index(reader, shape, prms, vertex_index, bone_indices_offset):
     return prms.palette[local_index] if local_index < len(prms.palette) else 0
 
 
-def _source_vertex_weights(reader, shape, prms, vertex_index, bone_indices_offset, bone_weights_offset, weighted):
+def _source_vertex_weights(
+    reader, shape, prms, vertex_index, bone_indices_offset, bone_weights_offset, weighted, has_indices=True
+):
     if prms.skinning_mode == 0:
         return ((prms.palette[0] if prms.palette else 0, 1.0),)
 
     if prms.skinning_mode == 1:
+        if not has_indices:
+            # Rigid shape with no per-vertex bone index stream (MM3D): the
+            # whole primitive follows the first bone of its palette.
+            return ((prms.palette[0] if prms.palette else 0, 1.0),)
         return ((_mode1_bone_index(reader, shape, prms, vertex_index, bone_indices_offset), 1.0),)
 
     if not weighted:
@@ -902,37 +959,39 @@ def _source_vertex_weights(reader, shape, prms, vertex_index, bone_indices_offse
     )
 
 
-def _shape_geometry(reader, shape, vatr_offset, vatr_streams, bone_matrices):
+def _shape_geometry(reader, shape, vatr_offset, vatr_streams, bone_matrices, layout):
     vertex_count = _shape_vertex_count(shape)
     lists = shape.vertex_lists
-    positions_offset = _stream_offset(vatr_offset, vatr_streams, lists, 0)
-    normals_offset = _stream_offset(vatr_offset, vatr_streams, lists, 1)
-    colors_offset = _stream_offset(vatr_offset, vatr_streams, lists, 2)
-    uv_offsets = tuple(
-        _stream_offset(vatr_offset, vatr_streams, lists, 3 + index)
-        for index in range(3)
-    )
-    bone_indices_offset = _stream_offset(vatr_offset, vatr_streams, lists, 6)
-    bone_weights_offset = _stream_offset(vatr_offset, vatr_streams, lists, 7)
-    has_uv = (
-        bool(shape.flags & SEPD_FLAGS_HAS_UV0),
-        bool(shape.flags & SEPD_FLAGS_HAS_UV1),
-        bool(shape.flags & SEPD_FLAGS_HAS_UV2),
-    )
-    positions = [_read_position(reader, positions_offset, index) for index in range(vertex_count)]
-    normals = [_read_normal(reader, normals_offset, index, lists[1]) for index in range(vertex_count)]
+    slot = layout.slot
+    positions_offset = _stream_offset(vatr_offset, vatr_streams, lists, slot("position"))
+    normals_offset = _stream_offset(vatr_offset, vatr_streams, lists, slot("normal"))
+    colors_offset = _stream_offset(vatr_offset, vatr_streams, lists, slot("color"))
+    uv_slots = tuple(slot(f"uv{index}") for index in range(3))
+    uv_offsets = tuple(_stream_offset(vatr_offset, vatr_streams, lists, uv_slot) for uv_slot in uv_slots)
+    bone_indices_offset = _stream_offset(vatr_offset, vatr_streams, lists, slot("bone_indices"))
+    bone_weights_offset = _stream_offset(vatr_offset, vatr_streams, lists, slot("bone_weights"))
+    has_uv = tuple(bool(shape.flags & layout.flag(f"uv{index}")) for index in range(3))
+    positions = [
+        _read_position(reader, positions_offset, index, lists[slot("position")])
+        for index in range(vertex_count)
+    ]
+    normals = [
+        _read_normal(reader, normals_offset, index, lists[slot("normal")])
+        for index in range(vertex_count)
+    ]
     uvs = [
-        [_read_uv(reader, uv_offsets[uv_index], index, lists[3 + uv_index]) for index in range(vertex_count)]
+        [_read_uv(reader, uv_offsets[uv_index], index, lists[uv_slots[uv_index]]) for index in range(vertex_count)]
         if has_uv[uv_index]
         else None
         for uv_index in range(3)
     ]
 
     colors = None
-    if shape.flags & SEPD_FLAGS_HAS_COLORS:
+    if shape.flags & layout.flag("color"):
         colors = [reader.rgba8(colors_offset + index * 4) for index in range(vertex_count)]
 
-    weighted = bool(shape.flags & SEPD_FLAGS_HAS_INDICES and shape.flags & SEPD_FLAGS_HAS_WEIGHTS)
+    has_indices = bool(shape.flags & layout.flag("bone_indices"))
+    weighted = bool(has_indices and shape.flags & layout.flag("bone_weights"))
     imported_positions = []
     imported_normals = []
     imported_uvs = [[] if uv_values is not None else None for uv_values in uvs]
@@ -961,6 +1020,7 @@ def _shape_geometry(reader, shape, vatr_offset, vatr_streams, bone_matrices):
                         bone_indices_offset,
                         bone_weights_offset,
                         weighted,
+                        has_indices,
                     )
                     if prms.skinning_mode in (0, 1):
                         bone_index = influences[0][0]
@@ -985,8 +1045,10 @@ def _shape_geometry(reader, shape, vatr_offset, vatr_streams, bone_matrices):
     return imported_positions, imported_normals, imported_uvs, imported_colors, weights, faces
 
 
-def _create_mesh_object(name, shape, entry, reader, vatr_offset, vatr_streams, materials, armature, bone_names, bone_matrices):
-    positions, normals, uvs, colors, weights, faces = _shape_geometry(reader, shape, vatr_offset, vatr_streams, bone_matrices)
+def _create_mesh_object(name, shape, entry, reader, vatr_offset, vatr_streams, materials, armature, bone_names, bone_matrices, layout):
+    positions, normals, uvs, colors, weights, faces = _shape_geometry(
+        reader, shape, vatr_offset, vatr_streams, bone_matrices, layout
+    )
     positions = [tuple(IMPORT_MESH_DATA_CORRECTION @ Vector(position)) for position in positions]
     normals = [_transform_normal(IMPORT_MESH_DATA_CORRECTION, normal) for normal in normals]
     mesh = bpy.data.meshes.new(name)
@@ -1022,6 +1084,8 @@ def _create_mesh_object(name, shape, entry, reader, vatr_offset, vatr_streams, m
                 color_layer.data[loop_index].color = _rgba8_to_float(color)
 
     obj = bpy.data.objects.new(name, mesh)
+    if entry.hash_value is not None:
+        store_mm3d_mesh_metadata(obj, entry.hash_value)
     bpy.context.collection.objects.link(obj)
     obj.parent = armature
     obj.rotation_euler = IMPORT_ROTATION_EULER
@@ -1040,14 +1104,16 @@ def _create_mesh_object(name, shape, entry, reader, vatr_offset, vatr_streams, m
 def import_cmb(filepath):
     path = Path(filepath)
     reader = Reader(path.read_bytes())
-    name, pointers = _read_header(reader)
-    bones = _read_bones(reader, pointers["skl"])
+    name, pointers, layout = _read_header(reader)
+    bones = _read_bones(reader, pointers["skl"], layout)
     textures = _read_textures(reader, pointers["tex"])
-    materials = _read_materials(reader, pointers["mats"], pointers["tex"], textures, pointers["textures"])
-    entries, shp_offset = _read_mesh_entries(reader, pointers["sklm"])
-    shapes = _read_shapes(reader, shp_offset, pointers["indices"])
-    vatr_streams = _read_vatr_streams(reader, pointers["vatr"])
-    armature, bone_names, bone_matrices = _create_armature(name, bones)
+    materials = _read_materials(
+        reader, pointers["mats"], pointers["tex"], textures, pointers["textures"], layout
+    )
+    entries, shp_offset = _read_mesh_entries(reader, pointers["sklm"], layout)
+    shapes = _read_shapes(reader, shp_offset, pointers["indices"], layout)
+    vatr_streams = _read_vatr_streams(reader, pointers["vatr"], layout)
+    armature, bone_names, bone_matrices = _create_armature(name, bones, layout)
 
     imported = []
     for draw_index, entry in enumerate(entries):
@@ -1065,6 +1131,7 @@ def import_cmb(filepath):
                 armature,
                 bone_names,
                 bone_matrices,
+                layout,
             )
         )
 
@@ -1095,7 +1162,8 @@ class CMB_OT_import(bpy.types.Operator, ImportHelper):
 
         self.report(
             {"INFO"},
-            f"Imported {len(meshes)} mesh(es), {len(armature.data.bones)} bone(s), {len(materials)} material(s)",
+            f"Imported {len(meshes)} mesh(es), {len(armature.data.bones)} bone(s), "
+            f"{len(materials)} material(s) ({armature.get('cmb_game', 'OOT3D')} CMB)",
         )
         return {"FINISHED"}
 

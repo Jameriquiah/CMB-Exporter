@@ -701,6 +701,15 @@ class CMBExportSettings(bpy.types.PropertyGroup):
         subtype="FILE_PATH",
         default="",
     )
+    game_mode: bpy.props.EnumProperty(
+        name="Game Mode",
+        description="CMB game format used for export",
+        items=(
+            ("OOT3D", "OOT3D", "CMB version 6"),
+            ("MM3D", "MM3D", "CMB version 10"),
+        ),
+        default="OOT3D",
+    )
     simplified_export_enabled: bpy.props.BoolProperty(
         name="Simplified Export",
         default=False,

@@ -1,10 +1,10 @@
 bl_info = {
     "name": "CMB Exporter",
     "author": "Jameriquiah",
-    "version": (1, 7),
+    "version": (2, 0),
     "blender": (3, 5, 0),
     "location": "3D View > Sidebar > CMB",
-    "description": "Export models as CMB files for OOT3D",
+    "description": "Import and export CMB models for OOT3D and MM3D",
     "category": "Import-Export",
 }
 

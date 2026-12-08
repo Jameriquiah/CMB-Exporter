@@ -3,9 +3,9 @@ from math import isfinite
 from pathlib import Path
 
 from .binary import BinaryWriter
+from .oot3d import OOT3D_LAYOUT
 from .cmb_constants import (
     CMB_MAGIC,
-    CMB_VERSION_OOT3D,
     BlendEquation,
     BlendFactor,
     LUTS_MAGIC,
@@ -16,7 +16,6 @@ from .cmb_constants import (
     PRMS_MAGIC,
     PrimitiveMode,
     SEPD_MAGIC,
-    SepdFlags,
     SHP_MAGIC,
     SKL_MAGIC,
     SKLM_MAGIC,
@@ -31,12 +30,21 @@ from .cmb_constants import (
     TextureMinFilter,
     TextureWrapMode,
 )
+from .mm3d.skeleton import write_bone_prefix as write_mm3d_bone_prefix
+from .mm3d.skeleton import write_bone_suffix as write_mm3d_bone_suffix
+from .mm3d.writer import (
+    material_tail as mm3d_material_tail,
+    name_hash as mm3d_name_hash,
+    patch_material_chunk_size as patch_mm3d_material_chunk_size,
+    patch_mesh_chunk_size as patch_mm3d_mesh_chunk_size,
+    write_mesh_entry_tail as write_mm3d_mesh_entry_tail,
+    write_qtrs_chunk,
+)
 from .texture_slots import iter_texture_slot_values
 
 
-MATERIAL_RECORD_SIZE = 0x15C
+BASE_MATERIAL_SIZE = 0x15C  # fields common to OoT3D and MM3D materials
 MAX_PRIMITIVE_BONES = 10
-
 
 class CmbWriteError(ValueError):
     pass
@@ -115,15 +123,21 @@ def _end_chunk(writer, start, size_offset):
     writer.patch_u32(size_offset, writer.offset - start)
 
 
-def _write_skl_chunk(writer, model):
+def _write_skl_chunk(writer, model, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, SKL_MAGIC, len(model.bones))
     writer.write_u32(0)
+    extended = layout.bone_size >= 44
     for bone_index, bone in enumerate(model.bones):
-        writer.write_s16(bone_index)
+        if extended:
+            write_mm3d_bone_prefix(writer, bone_index, bone)
+        else:
+            writer.write_s16(bone_index)
         writer.write_s16(bone.parent_index)
         writer.write_vector3(bone.scale)
         writer.write_vector3(bone.rotation)
         writer.write_vector3(bone.translation)
+        if extended:
+            write_mm3d_bone_suffix(writer, bone)
     _end_chunk(writer, start, size_offset)
     return start
 
@@ -333,7 +347,7 @@ def _write_tex_env_setting(writer, stage):
         writer.write_u16(value)
 
 
-def _write_mats_chunk(writer, model):
+def _write_mats_chunk(writer, model, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, MATS_MAGIC, len(model.materials))
     material_envs = [_material_env_stages(material) for material in model.materials]
     env_start_indices = []
@@ -420,13 +434,18 @@ def _write_mats_chunk(writer, model):
         writer.write_u32(blend["color_equation"])
         writer.write_vector4(material.blend_color)
         written = writer.offset - material_start
-        if written != MATERIAL_RECORD_SIZE:
+        if written != BASE_MATERIAL_SIZE:
             raise CmbWriteError(
                 "Internal material writer error: "
-                f"wrote {written:#x} bytes, expected {MATERIAL_RECORD_SIZE:#x}"
+                f"wrote {written:#x} bytes, expected {BASE_MATERIAL_SIZE:#x}"
             )
+        if layout.material_size > BASE_MATERIAL_SIZE:
+            writer.write(mm3d_material_tail(material))
     writer.align(4)
-    writer.patch_u32(size_offset, writer.offset - start)
+    if layout.has_qtrs:
+        patch_mm3d_material_chunk_size(writer, size_offset, len(model.materials))
+    else:
+        writer.patch_u32(size_offset, writer.offset - start)
     for stages in material_envs:
         for stage in stages:
             _write_tex_env_setting(writer, stage)
@@ -748,7 +767,7 @@ def _build_shape_write_info(model):
     return tuple(shapes), tuple(sorted(split_counts.items()))
 
 
-def _build_vatr_layout(shapes):
+def _build_vatr_layout(shapes, layout=OOT3D_LAYOUT):
     total_vertices = sum(len(shape.vertices) for shape in shapes)
     has_colors = any(shape.has_colors for shape in shapes)
     positions_size = total_vertices * 12
@@ -765,7 +784,7 @@ def _build_vatr_layout(shapes):
     )
     bone_indices_size = _align4_size(bone_indices_raw_size)
     bone_weights_size = _align4_size(bone_indices_raw_size)
-    positions_offset = 0x4C
+    positions_offset = layout.vatr_data_start
     normals_offset = positions_offset + positions_size
     colors_offset = normals_offset + normals_size
     uv_offsets = (
@@ -844,9 +863,21 @@ def _deduplicated_shapes(shapes):
     return tuple(unique_shapes), shape_index_remap
 
 
-def _write_mshs_chunk(writer, model, shapes, shape_index_remap=None):
+def _visibility_hashes(model):
+    # MM3D stores one hash per visibility ID. Reuse the value an imported mesh
+    # carried; otherwise derive a stable one from the visibility ID.
+    hashes = {}
+    for primitive in model.primitives:
+        if primitive.mesh_hash is not None:
+            hashes.setdefault(primitive.visibility_id, primitive.mesh_hash & 0xFFFFFFFF)
+    return hashes
+
+
+def _write_mshs_chunk(writer, model, shapes, shape_index_remap=None, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, MSHS_MAGIC)
     draw_entries = _mshs_draw_entries(model, shapes, shape_index_remap)
+    extended = layout.mesh_entry_size >= 12
+    visibility_hashes = _visibility_hashes(model) if extended else {}
     opaque_mesh_count = sum(
         1
         for _shape_index, shape in draw_entries
@@ -862,8 +893,15 @@ def _write_mshs_chunk(writer, model, shapes, shape_index_remap=None):
         writer.write_u16(shape_index)
         writer.write_u8(primitive.material_index)
         writer.write_u8(primitive.visibility_id)
+        if extended:
+            mesh_hash = visibility_hashes.get(primitive.visibility_id)
+            if mesh_hash is None:
+                mesh_hash = mm3d_name_hash(f"vis{primitive.visibility_id}")
+            write_mm3d_mesh_entry_tail(writer, mesh_hash)
 
     _end_chunk(writer, start, size_offset)
+    if extended:
+        patch_mm3d_mesh_chunk_size(writer, size_offset, len(draw_entries))
     return start
 
 
@@ -911,18 +949,17 @@ def _write_prms_chunk(writer, prms):
     return start
 
 
-def _write_sepd_chunk(writer, shape, vatr_layout):
+def _write_sepd_chunk(writer, shape, vatr_layout, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, SEPD_MAGIC)
     writer.write_u16(len(shape.prms))
-    flags = SepdFlags.HAS_POSITION | SepdFlags.HAS_NORMALS
-    uv_flags = (SepdFlags.HAS_UV0, SepdFlags.HAS_UV1, SepdFlags.HAS_UV2)
-    for has_uv, uv_flag in zip(shape.has_uvs, uv_flags):
+    flags = layout.flag("position") | layout.flag("normal")
+    for uv_index, has_uv in enumerate(shape.has_uvs):
         if has_uv:
-            flags |= uv_flag
+            flags |= layout.flag(f"uv{uv_index}")
     if shape.has_colors:
-        flags |= SepdFlags.HAS_COLORS
+        flags |= layout.flag("color")
     if shape.skinning_mode != 0:
-        flags |= SepdFlags.HAS_INDICES | SepdFlags.HAS_WEIGHTS
+        flags |= layout.flag("bone_indices") | layout.flag("bone_weights")
     writer.write_u16(flags)
     writer.write_vector3(shape.center)
     writer.write_vector3((0.0, 0.0, 0.0))
@@ -933,25 +970,24 @@ def _write_sepd_chunk(writer, shape, vatr_layout):
     bone_indices_offset = shape.bone_data_start if shape.skinning_mode != 0 else 0
     bone_weights_offset = shape.bone_data_start if shape.skinning_mode != 0 else 0
 
-    _write_vertex_list(writer, position_offset, 1.0, PicaDataType.F32)
-    _write_vertex_list(writer, normal_offset, 1.0 / 127.0, PicaDataType.S8)
-    if shape.has_colors:
-        _write_vertex_list(writer, color_offset, 1.0 / 255.0, PicaDataType.U8)
-    else:
-        _write_vertex_list(writer, 0, 1.0, PicaDataType.F32)
-    for has_uv, uv_offset, uv_scale in zip(
-        shape.has_uvs, shape.uv_offsets, shape.uv_scales
+    constant = layout.vertex_list_constant
+    unused = (0, 1.0, PicaDataType.F32)
+    lists = {
+        "position": (position_offset, 1.0, PicaDataType.F32),
+        "normal": (normal_offset, 1.0 / 127.0, PicaDataType.S8),
+        "color": (color_offset, 1.0 / 255.0, PicaDataType.U8) if shape.has_colors else unused,
+    }
+    for uv_index, (has_uv, uv_offset, uv_scale) in enumerate(
+        zip(shape.has_uvs, shape.uv_offsets, shape.uv_scales)
     ):
-        if has_uv:
-            _write_vertex_list(writer, uv_offset, uv_scale, PicaDataType.S16)
-        else:
-            _write_vertex_list(writer, 0, 1.0, PicaDataType.F32)
+        lists[f"uv{uv_index}"] = (uv_offset, uv_scale, PicaDataType.S16) if has_uv else unused
     if shape.skinning_mode != 0:
-        _write_vertex_list(writer, bone_indices_offset, 1.0, PicaDataType.U8)
-        _write_vertex_list(writer, bone_weights_offset, 0.01, PicaDataType.U8)
-    else:
-        _write_vertex_list(writer, 0, 1.0, PicaDataType.F32)
-        _write_vertex_list(writer, 0, 1.0, PicaDataType.F32)
+        lists["bone_indices"] = (bone_indices_offset, 1.0, PicaDataType.U8)
+        lists["bone_weights"] = (bone_weights_offset, 0.01, PicaDataType.U8)
+    # Slots not listed here (MM3D tangents, unused streams) stay empty.
+    for slot_name in layout.slots:
+        offset, scale, data_type = lists.get(slot_name, unused)
+        _write_vertex_list(writer, offset, scale, data_type, constant=constant)
 
     writer.write_u16(shape.bone_dimension)
     writer.write_u16(0)
@@ -974,7 +1010,7 @@ def _patch_u16(writer, offset, value):
     writer._data[offset : offset + 2] = value.to_bytes(2, "little")
 
 
-def _write_shp_chunk(writer, shapes, vatr_layout):
+def _write_shp_chunk(writer, shapes, vatr_layout, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, SHP_MAGIC, len(shapes))
     writer.write_u32(0)
     sepd_pointer_offsets = []
@@ -984,7 +1020,7 @@ def _write_shp_chunk(writer, shapes, vatr_layout):
     writer.align(4)
 
     for pointer_offset, shape in zip(sepd_pointer_offsets, shapes):
-        sepd_start = _write_sepd_chunk(writer, shape, vatr_layout)
+        sepd_start = _write_sepd_chunk(writer, shape, vatr_layout, layout)
         sepd_rel = sepd_start - start
         if sepd_rel > 0xFFFF:
             raise CmbWriteError("SHP SEPD relative offsets exceeded u16 range")
@@ -993,14 +1029,14 @@ def _write_shp_chunk(writer, shapes, vatr_layout):
     _end_chunk(writer, start, size_offset)
     return start
 
-def _write_sklm_chunk(writer, model, shapes, vatr_layout):
+def _write_sklm_chunk(writer, model, shapes, vatr_layout, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, SKLM_MAGIC)
     mshs_rel_offset = writer.reserve_u32()
     shp_rel_offset = writer.reserve_u32()
 
     unique_shapes, shape_index_remap = _deduplicated_shapes(shapes)
-    mshs_start = _write_mshs_chunk(writer, model, shapes, shape_index_remap)
-    shp_start = _write_shp_chunk(writer, unique_shapes, vatr_layout)
+    mshs_start = _write_mshs_chunk(writer, model, shapes, shape_index_remap, layout)
+    shp_start = _write_shp_chunk(writer, unique_shapes, vatr_layout, layout)
 
     writer.patch_u32(mshs_rel_offset, mshs_start - start)
     writer.patch_u32(shp_rel_offset, shp_start - start)
@@ -1039,15 +1075,23 @@ def _write_stream_padding(writer, raw_size):
     _write_padding(writer, _align4_size(raw_size) - raw_size)
 
 
-def _write_vatr_chunk(writer, shapes, vatr_layout):
+def _write_vatr_chunk(writer, shapes, vatr_layout, layout=OOT3D_LAYOUT):
     start, size_offset = _start_chunk(writer, VATR_MAGIC, vatr_layout.total_vertices)
-    _write_vatr_entry(writer, vatr_layout.positions_size, vatr_layout.positions_offset)
-    _write_vatr_entry(writer, vatr_layout.normals_size, vatr_layout.normals_offset)
-    _write_vatr_entry(writer, vatr_layout.colors_size, vatr_layout.colors_offset)
-    for uv_size, uv_offset in zip(vatr_layout.uv_sizes, vatr_layout.uv_offsets):
-        _write_vatr_entry(writer, uv_size, uv_offset)
-    _write_vatr_entry(writer, vatr_layout.bone_indices_size, vatr_layout.bone_indices_offset)
-    _write_vatr_entry(writer, vatr_layout.bone_weights_size, vatr_layout.bone_weights_offset)
+    streams = {
+        "position": (vatr_layout.positions_size, vatr_layout.positions_offset),
+        "normal": (vatr_layout.normals_size, vatr_layout.normals_offset),
+        # MM3D tangents are not written: an empty stream positioned right
+        # after the normals, like the game's own files.
+        "tangent": (0, vatr_layout.colors_offset),
+        "color": (vatr_layout.colors_size, vatr_layout.colors_offset),
+        "uv0": (vatr_layout.uv_sizes[0], vatr_layout.uv_offsets[0]),
+        "uv1": (vatr_layout.uv_sizes[1], vatr_layout.uv_offsets[1]),
+        "uv2": (vatr_layout.uv_sizes[2], vatr_layout.uv_offsets[2]),
+        "bone_indices": (vatr_layout.bone_indices_size, vatr_layout.bone_indices_offset),
+        "bone_weights": (vatr_layout.bone_weights_size, vatr_layout.bone_weights_offset),
+    }
+    for slot_name in layout.slots:
+        _write_vatr_entry(writer, *streams[slot_name])
 
     for vertex in _iter_shape_vertices(shapes):
         writer.write_vector3(vertex.position)
@@ -1126,8 +1170,8 @@ def _write_indices(writer, shapes):
     return start
 
 
-def _write_texture_data(writer, model):
-    writer.align(4)
+def _write_texture_data(writer, model, layout=OOT3D_LAYOUT):
+    writer.align(layout.texture_data_alignment)
     start = writer.offset
     for texture in model.textures:
         writer.write(texture.encoded.data)
@@ -1135,24 +1179,20 @@ def _write_texture_data(writer, model):
     return start
 
 
-def _write_header(writer, model, index_count):
+def _write_header(writer, model, index_count, layout=OOT3D_LAYOUT):
     writer.write_magic(CMB_MAGIC)
     file_size_offset = writer.reserve_u32()
-    writer.write_u32(CMB_VERSION_OOT3D)
+    writer.write_u32(layout.version)
     writer.write_u32(0)
     writer.write_fixed_ascii(model.name, 16)
     writer.write_u32(index_count)
 
-    pointer_offsets = {
-        "skl": writer.reserve_u32(),
-        "mats": writer.reserve_u32(),
-        "tex": writer.reserve_u32(),
-        "sklm": writer.reserve_u32(),
-        "luts": writer.reserve_u32(),
-        "vatr": writer.reserve_u32(),
-        "indices": writer.reserve_u32(),
-        "textures": writer.reserve_u32(),
-    }
+    pointer_offsets = {}
+    for name, offset in layout.pointer_offsets:
+        assert writer.offset == offset, (name, writer.offset, offset)
+        pointer_offsets[name] = writer.reserve_u32()
+    if writer.offset < layout.header_size:
+        writer.write_padding(layout.header_size - writer.offset)
     return file_size_offset, pointer_offsets
 
 
@@ -1161,7 +1201,7 @@ def _written_index_count(shapes):
     return index_count + (index_count & 1)
 
 
-def write_cmb_file(model, filepath):
+def write_cmb_file(model, filepath, layout=OOT3D_LAYOUT):
     triangle_count = sum(len(primitive.indices) // 3 for primitive in model.primitives)
     if not model.bones:
         raise CmbWriteError("Cannot write CMB without skeleton bones")
@@ -1171,22 +1211,23 @@ def write_cmb_file(model, filepath):
         raise CmbWriteError("Cannot write CMB without mesh primitives")
 
     shapes, split_meshes = _build_shape_write_info(model)
-    vatr_layout = _build_vatr_layout(shapes)
+    vatr_layout = _build_vatr_layout(shapes, layout)
     index_count = _written_index_count(shapes)
 
     writer = BinaryWriter()
-    file_size_offset, pointer_offsets = _write_header(writer, model, index_count)
+    file_size_offset, pointer_offsets = _write_header(writer, model, index_count, layout)
 
-    chunk_offsets = {
-        "skl": _write_skl_chunk(writer, model),
-        "mats": _write_mats_chunk(writer, model),
-        "tex": _write_tex_chunk(writer, model),
-        "sklm": _write_sklm_chunk(writer, model, shapes, vatr_layout),
-        "luts": _write_luts_chunk(writer),
-        "vatr": _write_vatr_chunk(writer, shapes, vatr_layout),
-        "indices": _write_indices(writer, shapes),
-    }
-    chunk_offsets["textures"] = _write_texture_data(writer, model)
+    # Chunks are written in file order; qtrs sits between skl and mats in MM3D.
+    chunk_offsets = {"skl": _write_skl_chunk(writer, model, layout)}
+    if layout.has_qtrs:
+        chunk_offsets["qtrs"] = write_qtrs_chunk(writer, model)
+    chunk_offsets["mats"] = _write_mats_chunk(writer, model, layout)
+    chunk_offsets["tex"] = _write_tex_chunk(writer, model)
+    chunk_offsets["sklm"] = _write_sklm_chunk(writer, model, shapes, vatr_layout, layout)
+    chunk_offsets["luts"] = _write_luts_chunk(writer)
+    chunk_offsets["vatr"] = _write_vatr_chunk(writer, shapes, vatr_layout, layout)
+    chunk_offsets["indices"] = _write_indices(writer, shapes)
+    chunk_offsets["textures"] = _write_texture_data(writer, model, layout)
 
     for name, offset in chunk_offsets.items():
         writer.patch_u32(pointer_offsets[name], offset)

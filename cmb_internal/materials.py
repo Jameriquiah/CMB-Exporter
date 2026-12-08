@@ -1,4 +1,5 @@
 from .model import CmbMaterial
+from .mm3d.materials import tail_from_blender as mm3d_tail_from_blender
 from .material_presets import ensure_stage_slots, stage_settings_to_words
 from .properties import is_cmb_material_settings
 from .texture_slots import TEXTURE_SLOT_INDICES, texture_slot_prefix, texture_slot_values
@@ -95,6 +96,9 @@ def material_from_blender(material):
         for index in range(min(settings.tex_env_stage_count, len(settings.tex_env_stages)))
     )
     kwargs = {"name": material.name}
+    tail = mm3d_tail_from_blender(material)
+    if tail is not None:
+        kwargs["mm3d_tail"] = tail
     for slot_index in TEXTURE_SLOT_INDICES:
         kwargs.update(_texture_slot_kwargs(settings, slot_index))
     kwargs.update({

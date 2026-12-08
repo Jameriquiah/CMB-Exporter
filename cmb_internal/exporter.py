@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from .oot3d import OOT3D_LAYOUT
 from .cmb_writer import CmbWriteError, write_cmb_file
 from .mesh import CmbMeshExportError, build_cmb_model_from_scene
 from .skeleton import CmbSkeletonExportError
@@ -12,6 +13,7 @@ class ExportOptions:
     filepath: str
     global_scale: float
     simplified_export: str = "OFF"
+    layout: object = OOT3D_LAYOUT
 
 
 class CMBExportError(RuntimeError):
@@ -33,6 +35,6 @@ def export_cmb(context, options):
         raise CMBExportError(str(exc)) from exc
 
     try:
-        return write_cmb_file(model, filepath)
+        return write_cmb_file(model, filepath, options.layout)
     except CmbWriteError as exc:
         raise CMBExportError(str(exc)) from exc

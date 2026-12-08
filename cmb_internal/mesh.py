@@ -5,6 +5,7 @@ from math import isfinite
 from .materials import default_material, material_from_blender
 from .mesh_groups import link_mesh_group_names, link_mesh_group_visibility_rules
 from .model import CmbModel, CmbPrimitive, CmbVertex
+from .mm3d.blender import mesh_hash_from_blender
 from .skeleton import bones_from_armature
 
 
@@ -457,6 +458,7 @@ def _append_object_mesh(
     normal_matrix = _normal_matrix(mesh_to_armature)
     object_indices = []
     force_weighted = bool(getattr(obj, "cmb_force_weighted", False))
+    mesh_hash = mesh_hash_from_blender(obj, len(visibility_rules))
 
     for loop_triangle in mesh.loop_triangles:
         if len(loop_triangle.loops) != 3:
@@ -511,6 +513,7 @@ def _append_object_mesh(
                     visibility_id=visibility_id,
                     mesh_name=obj.name,
                     force_weighted=force_weighted,
+                    mesh_hash=mesh_hash,
                 )
             )
 

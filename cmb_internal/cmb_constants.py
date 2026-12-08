@@ -1,8 +1,6 @@
 from enum import IntEnum, IntFlag
 
 
-CMB_VERSION_OOT3D = 0x6
-
 CMB_MAGIC = b"cmb "
 SKL_MAGIC = b"skl "
 MATS_MAGIC = b"mats"
