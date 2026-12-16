@@ -1,6 +1,6 @@
 import bpy
 
-from .material_presets import MATERIAL_PRESET_ITEMS, apply_preset_to_settings
+from .material_presets import apply_preset_to_settings, material_preset_items
 
 
 TEST_FUNCTION_ITEMS = (
@@ -681,8 +681,7 @@ class CMBMaterialSettings(bpy.types.PropertyGroup):
     texture2_coord_translation: bpy.props.FloatVectorProperty(name="Translation 2", size=2, default=(0.0, 0.0), update=update_preview)
     material_preset: bpy.props.EnumProperty(
         name="Material Preset",
-        items=MATERIAL_PRESET_ITEMS,
-        default="ADULT0",
+        items=material_preset_items,
         update=update_material_preset,
     )
     tex_env_stage_count: bpy.props.IntProperty(
@@ -717,8 +716,9 @@ class CMBExportSettings(bpy.types.PropertyGroup):
     simplified_export_mode: bpy.props.EnumProperty(
         name="Mode",
         items=(
-            ("ADULT", "Adult", ""),
-            ("CHILD", "Child", ""),
+            ("ADULT", "Adult (OOT3D)", ""),
+            ("CHILD", "Child (OOT3D)", ""),
+            ("HUMAN", "Human (MM3D)", ""),
         ),
         default="ADULT",
     )

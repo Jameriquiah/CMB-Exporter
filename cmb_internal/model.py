@@ -118,6 +118,7 @@ class CmbMaterial:
     blend_color_equation: str = ""
     blend_color: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     tex_env_stages: tuple[tuple[int, ...], ...] = ()
+    support_settings: bytes | None = None
     mm3d_tail: bytes | None = None  # MM3D stencil state + CRC-like value (16 bytes)
 
 

@@ -407,11 +407,14 @@ def _write_mats_chunk(writer, model, layout=OOT3D_LAYOUT):
         for color in material.constant_colors:
             writer.write_rgba8(color)
         writer.write_vector4(material.buffer_color)
-        _write_material_support_settings(writer)
-        for _ in range(6):
-            _write_bool(writer, False)
-        for _ in range(6):
-            _write_sampler(writer)
+        if material.support_settings is None:
+            _write_material_support_settings(writer)
+            for _ in range(6):
+                _write_bool(writer, False)
+            for _ in range(6):
+                _write_sampler(writer)
+        else:
+            writer.write(material.support_settings)
         stages = material_envs[material_index]
         writer.write_u32(len(stages))
         for stage_index in range(6):

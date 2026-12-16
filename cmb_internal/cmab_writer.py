@@ -53,9 +53,9 @@ def _validate_cmab_texture_sizes(slot0_image, images):
         )
 
 
-def _write_string_table(writer, names):
+def _write_string_table(writer, names, magic=b"STRT"):
     start = writer.offset
-    writer.write_magic(b"STRT")
+    writer.write_magic(magic)
     writer.write_u32(len(names))
     offsets_start = writer.offset
     for _name in names:
@@ -69,9 +69,9 @@ def _write_string_table(writer, names):
     return start
 
 
-def _write_txpt(writer, textures):
+def _write_txpt(writer, textures, magic=b"TXPT"):
     start = writer.offset
-    writer.write_magic(b"TXPT")
+    writer.write_magic(magic)
     writer.write_u16(len(textures))
     writer.write_u16(0)
 
@@ -92,17 +92,25 @@ def _write_txpt(writer, textures):
     return start, tuple(data_offsets)
 
 
-def _write_palette_track(writer, texture_count):
-    writer.write_u32(3)
-    writer.write_u32(texture_count)
-    writer.write_u32(0)
-    writer.write_u32(max(0, texture_count - 1))
+def _write_palette_track(writer, texture_count, mm3d=False):
+    if mm3d:
+        writer.write_u16(3)
+        writer.write_u16(texture_count)
+        writer.write_u16(0)
+        writer.write_u16(max(0, texture_count - 1))
+        writer.write_f32(1.0)
+        writer.write_u32(0)
+    else:
+        writer.write_u32(3)
+        writer.write_u32(texture_count)
+        writer.write_u32(0)
+        writer.write_u32(max(0, texture_count - 1))
     for index in range(texture_count):
         writer.write_s32(index)
         writer.write_f32(float(index))
 
 
-def _write_mads(writer, material_index, channel_index, texture_count):
+def _write_mads(writer, material_index, channel_index, texture_count, mm3d=False):
     start = writer.offset
     writer.write_magic(b"mads")
     writer.write_u32(1)
@@ -114,7 +122,7 @@ def _write_mads(writer, material_index, channel_index, texture_count):
     writer.write_u32(channel_index)
     writer.write_u16(20)
     writer.write_u16(0)
-    _write_palette_track(writer, texture_count)
+    _write_palette_track(writer, texture_count, mm3d)
     return start
 
 
@@ -123,6 +131,7 @@ def write_cmab_file(
     filepath,
     material_index,
     channel_index=0,
+    mm3d=False,
 ):
     settings = material.cmb_settings
 
@@ -154,18 +163,25 @@ def write_cmab_file(
     anmd_start = writer.offset
     writer.write_u32(0xFFFFFFFF)
     writer.write_u32(len(textures))
-    writer.write_u32(1)
+    writer.write_u32(0 if mm3d else 1)
     mads_pointer_offset = writer.reserve_u32()
     txpt_pointer_offset = writer.reserve_u32()
 
-    mads_start = _write_mads(writer, material_index, channel_index, len(textures))
+    mads_start = _write_mads(writer, material_index, channel_index, len(textures), mm3d)
     _patch_u32(writer, mads_pointer_offset, mads_start - anmd_start)
     _patch_u32(writer, txpt_pointer_offset, writer.offset - anmd_start)
-    _txpt_start, data_offset_fields = _write_txpt(writer, textures)
+    _txpt_start, data_offset_fields = _write_txpt(
+        writer, textures, b"txpt" if mm3d else b"TXPT"
+    )
 
-    writer.align(16)
+    if not mm3d:
+        writer.align(16)
     _patch_u32(writer, strt_offset, writer.offset)
-    _write_string_table(writer, tuple(texture.name for texture in textures))
+    _write_string_table(
+        writer,
+        tuple(texture.name for texture in textures),
+        b"strt" if mm3d else b"STRT",
+    )
 
     writer.align(16)
     data_start = writer.offset

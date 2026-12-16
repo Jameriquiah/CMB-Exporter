@@ -28,6 +28,7 @@ from .cmb_constants import (
 )
 from .cmb_layout import UnsupportedCmbVersion, layout_for_version
 from .material_presets import apply_stages_to_settings
+from .materials import store_imported_support_settings
 from .mm3d.importer import (
     bone_metadata as read_mm3d_bone_metadata,
     mesh_hash as read_mm3d_mesh_hash,
@@ -600,6 +601,7 @@ def _read_materials(reader, mats_offset, tex_offset, textures, texture_data_offs
             data[f"constant{color_index}_color"] = _rgba8_to_float(reader.rgba8(offset + color_index * 4))
         offset += 24
         data["buffer_color"] = reader.vec4(offset)
+        support_settings = reader.bytes(offset + 16, 14 + 6 + 48)
         offset += 16 + 14 + 6 + 48
 
         stage_count = reader.u32(offset)
@@ -630,6 +632,7 @@ def _read_materials(reader, mats_offset, tex_offset, textures, texture_data_offs
 
         material = bpy.data.materials.new(f"{material_index:02d}_CMBMaterial")
         material.use_nodes = False
+        store_imported_support_settings(material, support_settings)
         if layout.material_size > BASE_MATERIAL_SIZE:
             store_mm3d_material_tail(material, reader.bytes(
                 start + BASE_MATERIAL_SIZE, layout.material_size - BASE_MATERIAL_SIZE

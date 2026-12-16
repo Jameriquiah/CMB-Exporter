@@ -44,6 +44,9 @@ def _linear_to_srgb(value):
 
 
 def _image_needs_srgb_pixels(image):
+    if "cmb_imported_texture_format" in image:
+        return False
+
     color_info = _image_png_color_info(image)
     if color_info is None:
         return False

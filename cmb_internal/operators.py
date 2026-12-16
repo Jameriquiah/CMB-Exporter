@@ -8,7 +8,7 @@ from .cmab_writer import CmabWriteError, write_cmab_file
 from .cmb_layout import LAYOUTS_BY_GAME
 from .oot3d import OOT3D_LAYOUT
 from .exporter import CMBExportError, ExportOptions, export_cmb
-from .material_presets import apply_preset_to_settings
+from .material_presets import apply_preset_to_settings, default_preset_name
 from .mesh import CmbMeshExportError, build_cmb_model_from_scene
 from .skeleton import CmbSkeletonExportError
 from .textures import CmbTextureExportError
@@ -131,6 +131,7 @@ def _write_cmabs_for_model(model, directory, export_settings):
             filepath,
             material_index=material_index,
             channel_index=0,
+            mm3d=export_settings.game_mode == "MM3D",
         )
 
 
@@ -171,9 +172,10 @@ def _principled_base_color_image(material):
     return None
 
 
-def _set_cmb_material_type(material):
+def _set_cmb_material_type(material, context):
     material.cmb_settings.material_type = "CMB"
     material.cmb_settings.enabled = True
+    material.cmb_settings.material_preset = default_preset_name(context)
     sync_cmb_material_preview(material, force=True)
 
 
@@ -194,14 +196,14 @@ def _cmb_format_for_image(image):
     return "RGBA5551" if _image_uses_alpha(image) else "RGB565"
 
 
-def _convert_material_to_cmb(material):
+def _convert_material_to_cmb(material, context):
     base_color = _principled_base_color(material)
     base_color_image = _principled_base_color_image(material)
     if base_color is not None:
         material.diffuse_color = base_color
 
     material.use_nodes = False
-    _set_cmb_material_type(material)
+    _set_cmb_material_type(material, context)
     if base_color is not None:
         material.cmb_settings.diffuse_color = base_color
     if base_color_image is not None:
@@ -231,7 +233,7 @@ class CMB_OT_convert_material(bpy.types.Operator):
             self.report({"INFO"}, f"Material is already CMB: {material.name}")
             return {"FINISHED"}
 
-        _convert_material_to_cmb(material)
+        _convert_material_to_cmb(material, context)
         self.report({"INFO"}, f"Converted material to CMB: {material.name}")
         return {"FINISHED"}
 
@@ -255,7 +257,7 @@ class CMB_OT_create_material(bpy.types.Operator):
     def execute(self, context):
         material = bpy.data.materials.new(self.name)
         material.use_nodes = False
-        _set_cmb_material_type(material)
+        _set_cmb_material_type(material, context)
         material.diffuse_color = material.cmb_settings.diffuse_color
 
         obj = context.object
@@ -279,7 +281,7 @@ class CMB_OT_convert_all_materials(bpy.types.Operator):
         for material in bpy.data.materials:
             if is_cmb_material_settings(material.cmb_settings):
                 continue
-            _convert_material_to_cmb(material)
+            _convert_material_to_cmb(material, context)
             converted += 1
 
         self.report({"INFO"}, f"Converted {converted} material(s) to CMB.")

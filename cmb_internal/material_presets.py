@@ -40,6 +40,7 @@ class MaterialPreset:
         (0, 0, 0, (1.0, 1.0), 0.0, (0.0, 0.0)),
     )
     tex_env_stages: tuple[tuple[int, ...], ...] = ()
+    support_settings: bytes | None = None
 
 
 MATERIAL_PRESETS = {
@@ -3351,6 +3352,8 @@ for _preset_name, _coord_settings in _LINK_PRESET_TEXTURE_COORD_OVERRIDES.items(
             texture_coord_settings=_coord_settings,
         )
 
+from .mm3d.material_presets import MM3D_MATERIAL_PRESETS
+
 def _preset_sort_key(item):
     key, preset = item
     if key.startswith("ADULT"):
@@ -3361,12 +3364,36 @@ def _preset_sort_key(item):
         suffix = key[5:]
         if suffix.isdigit():
             return (1, int(suffix))
+    if key.startswith("HUMAN"):
+        suffix = key[5:]
+        if suffix.isdigit():
+            return (0, int(suffix))
     return (2, preset.label)
 
 
 MATERIAL_PRESET_ITEMS = tuple(
     (key, preset.label, "") for key, preset in sorted(MATERIAL_PRESETS.items(), key=_preset_sort_key)
 )
+
+
+MM3D_MATERIAL_PRESET_ITEMS = tuple(
+    (key, preset.label, "")
+    for key, preset in sorted(MM3D_MATERIAL_PRESETS.items(), key=_preset_sort_key)
+)
+
+
+def material_preset_items(_settings, context):
+    scene = getattr(context, "scene", None)
+    export_settings = getattr(scene, "cmb_export_settings", None)
+    if export_settings is not None and export_settings.game_mode == "MM3D":
+        return MM3D_MATERIAL_PRESET_ITEMS
+    return MATERIAL_PRESET_ITEMS
+
+
+def default_preset_name(context):
+    scene = getattr(context, "scene", None)
+    export_settings = getattr(scene, "cmb_export_settings", None)
+    return "HUMAN0" if export_settings is not None and export_settings.game_mode == "MM3D" else "ADULT0"
 
 
 COMBINE_TO_NAME = {
@@ -3444,9 +3471,15 @@ def _used_texture_slots_from_stages(stages):
 
 
 def apply_preset_to_settings(settings, preset_name):
-    preset = MATERIAL_PRESETS.get(preset_name)
+    preset = MATERIAL_PRESETS.get(preset_name) or MM3D_MATERIAL_PRESETS.get(preset_name)
     if preset is None:
         return
+    material = settings.id_data
+    if preset.support_settings is None:
+        if "cmb_support_settings" in material:
+            del material["cmb_support_settings"]
+    else:
+        material["cmb_support_settings"] = preset.support_settings.hex()
     settings.fragment_lighting = preset.fragment_lighting
     settings.vertex_lighting = preset.vertex_lighting
     settings.is_fog_enabled = preset.is_fog_enabled

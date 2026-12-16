@@ -3,9 +3,10 @@ from dataclasses import replace
 from math import isfinite
 
 from .materials import default_material, material_from_blender
-from .mesh_groups import link_mesh_group_names, link_mesh_group_visibility_rules
+from .mesh_groups import link_mesh_group_visibility_rules
 from .model import CmbModel, CmbPrimitive, CmbVertex
 from .mm3d.blender import mesh_hash_from_blender
+from .mm3d.mesh_groups import human_mesh_group_visibility_rules
 from .skeleton import bones_from_armature
 
 
@@ -37,11 +38,13 @@ def _visibility_rules_for_object(obj, options):
     if options.simplified_export == "OFF":
         return ((_visibility_id_from_name(obj.name), (0.0, 0.0, 0.0)),)
 
-    visibility_rules = link_mesh_group_visibility_rules(obj.name, options.simplified_export)
+    if options.simplified_export == "HUMAN":
+        visibility_rules = human_mesh_group_visibility_rules(obj.name)
+    else:
+        visibility_rules = link_mesh_group_visibility_rules(obj.name, options.simplified_export)
     if visibility_rules is None:
-        valid_names = ", ".join(link_mesh_group_names(options.simplified_export))
         raise CmbMeshExportError(
-            f"Mesh '{obj.name}' is not a Link mesh."
+            f"Mesh '{obj.name}' is not a valid simplified-export mesh."
         )
     return visibility_rules
 

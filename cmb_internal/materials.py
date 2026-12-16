@@ -5,6 +5,25 @@ from .properties import is_cmb_material_settings
 from .texture_slots import TEXTURE_SLOT_INDICES, texture_slot_prefix, texture_slot_values
 
 
+SUPPORT_SETTINGS_PROPERTY = "cmb_support_settings"
+SUPPORT_SETTINGS_SIZE = 68
+
+
+def store_imported_support_settings(material, support_settings):
+    material[SUPPORT_SETTINGS_PROPERTY] = support_settings.hex()
+
+
+def support_settings_from_blender(material):
+    support_settings_hex = material.get(SUPPORT_SETTINGS_PROPERTY)
+    if not isinstance(support_settings_hex, str):
+        return None
+    try:
+        support_settings = bytes.fromhex(support_settings_hex)
+    except ValueError:
+        return None
+    return support_settings if len(support_settings) == SUPPORT_SETTINGS_SIZE else None
+
+
 TEXTURE_COORD_MAPPING_VALUES = {
     "NONE": 0,
     "UV": 1,
@@ -99,6 +118,9 @@ def material_from_blender(material):
     tail = mm3d_tail_from_blender(material)
     if tail is not None:
         kwargs["mm3d_tail"] = tail
+    support_settings = support_settings_from_blender(material)
+    if support_settings is not None:
+        kwargs["support_settings"] = support_settings
     for slot_index in TEXTURE_SLOT_INDICES:
         kwargs.update(_texture_slot_kwargs(settings, slot_index))
     kwargs.update({
