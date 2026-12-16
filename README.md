@@ -9,7 +9,7 @@ Blender addon for 3.5 - 5.0.1 (Blender 4.0+ is recommended) that imports and exp
 Please report any bugs or errors, even inconveniences with using the tool as either a GitHub issue, or to me on Discord via DM's.
 
 # Credits
-- Jameriquiah - Creation of the tool. [@Jameriquiah](https://github.com/Jameriquiah)
-- SkilarBabcock - 3DSLinkTools feature, and valuable feedback and bug testing. [@skilarmbabcock](https://github.com/skilarmbabcock)
-- Ditrey - First draft of MM3D support. [@dditrey754-png](https://github.com/dditrey754-png)
-- M-1 - Supplied vital information and documentation on the CMB format that made much of this tool possible. [@M-1-RLG](https://github.com/M-1-RLG)
+- [Jameriquiah](https://github.com/Jameriquiah) - Creation of the tool.
+- [SkilarBabcock](https://github.com/skilarmbabcock) - 3DSLinkTools feature, and valuable feedback and bug testing.
+- [Ditrey](https://github.com/dditrey754-png) - First draft of MM3D support.
+- [M-1](https://github.com/M-1-RLG) - Supplied vital information and documentation on the CMB format that made much of this tool possible.
